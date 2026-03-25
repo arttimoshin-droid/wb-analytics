@@ -1,0 +1,64 @@
+name: Deploy to Yandex Cloud
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'functions/**'
+      - '.github/workflows/deploy.yml'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    name: Deploy Cloud Function
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Yandex Cloud CLI
+        run: |
+          curl -sSL https://storage.yandexcloud.net/yandexcloud-yc/install.sh | bash
+          echo "$HOME/yandex-cloud/bin" >> $GITHUB_PATH
+
+      - name: Configure YC credentials
+        run: |
+          echo '${{ secrets.YC_SA_JSON_CREDENTIALS }}' > sa-key.json
+          yc config set service-account-key sa-key.json
+          yc config set folder-id ${{ secrets.YC_FOLDER_ID }}
+
+      - name: Install function dependencies
+        run: |
+          cd functions/wb-etl-loader
+          pip install -r requirements.txt -t ./package
+
+      - name: Create deployment package
+        run: |
+          cd functions/wb-etl-loader
+          cp *.py ./package/
+          cd package && zip -r ../function.zip .
+
+      - name: Deploy Cloud Function
+        run: |
+          yc serverless function version create \
+            --function-name wb-etl-loader \
+            --runtime python311 \
+            --entrypoint handler.handler \
+            --memory 256m \
+            --execution-timeout 300s \
+            --source-path functions/wb-etl-loader/function.zip \
+            --environment CH_HOST=${{ secrets.CH_HOST }} \
+            --environment CH_PORT=8443 \
+            --environment CH_USER=wb_user \
+            --environment CH_PASSWORD=${{ secrets.CH_PASSWORD }} \
+            --environment CH_DATABASE=wb_analytics
+
+      - name: Cleanup
+        if: always()
+        run: rm -f sa-key.json
